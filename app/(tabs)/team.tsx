@@ -408,9 +408,50 @@ export default function TeamScreen() {
         ? Math.round(totalTeamMinutes / teamMembers.length)
         : 0;
 
-      // Calculate weekly growth (mock data for now)
-      // In a real implementation, you would compare activity from current week vs previous week
-      const weeklyGrowth = 15;
+      // Calculate weekly growth by comparing current week vs previous week
+      const now = new Date();
+      const currentWeekStart = new Date(now);
+      currentWeekStart.setDate(now.getDate() - now.getDay()); // Start of current week (Sunday)
+      currentWeekStart.setHours(0, 0, 0, 0);
+
+      const previousWeekStart = new Date(currentWeekStart);
+      previousWeekStart.setDate(currentWeekStart.getDate() - 7);
+
+      const currentWeekEnd = new Date(currentWeekStart);
+      currentWeekEnd.setDate(currentWeekStart.getDate() + 6);
+      currentWeekEnd.setHours(23, 59, 59, 999);
+
+      const previousWeekEnd = new Date(previousWeekStart);
+      previousWeekEnd.setDate(previousWeekStart.getDate() + 6);
+      previousWeekEnd.setHours(23, 59, 59, 999);
+
+      // Get current week activities
+      const { data: currentWeekActivities } = await supabase
+        .from('activities')
+        .select('activity_minutes')
+        .eq('event_id', userTeam.event_id)
+        .gte('activity_date', currentWeekStart.toISOString().split('T')[0])
+        .lte('activity_date', currentWeekEnd.toISOString().split('T')[0])
+        .in('user_id', teamMembers.map(m => m.user_id));
+
+      // Get previous week activities
+      const { data: previousWeekActivities } = await supabase
+        .from('activities')
+        .select('activity_minutes')
+        .eq('event_id', userTeam.event_id)
+        .gte('activity_date', previousWeekStart.toISOString().split('T')[0])
+        .lte('activity_date', previousWeekEnd.toISOString().split('T')[0])
+        .in('user_id', teamMembers.map(m => m.user_id));
+
+      const currentWeekTotal = currentWeekActivities?.reduce((sum, activity) => sum + activity.activity_minutes, 0) || 0;
+      const previousWeekTotal = previousWeekActivities?.reduce((sum, activity) => sum + activity.activity_minutes, 0) || 0;
+
+      let weeklyGrowth = 0;
+      if (previousWeekTotal > 0) {
+        weeklyGrowth = Math.round(((currentWeekTotal - previousWeekTotal) / previousWeekTotal) * 100);
+      } else if (currentWeekTotal > 0) {
+        weeklyGrowth = 100; // If no previous week data but current week has data
+      }
 
       setTeamStats({
         totalMinutes: totalTeamMinutes,

@@ -1,11 +1,12 @@
 import React from 'react';
-import { StyleSheet, View, TouchableOpacity, ScrollView, Text, ImageBackground } from 'react-native';
-import { useEffect } from 'react';
+import { StyleSheet, View, TouchableOpacity, ScrollView, Text, ImageBackground, ActivityIndicator } from 'react-native';
+import { useEffect, useState } from 'react';
 import { ThemedView } from '@/components/ThemedView';
 import { ThemedText } from '@/components/ThemedText';
 import { useAuth } from '@/lib/auth';
 import { useUser } from '@/contexts/UserContext';
 import { LinearGradient } from 'expo-linear-gradient';
+import { supabase } from '@/lib/supabase';
 
 // Team interface for leaderboard
 interface Team {
@@ -29,96 +30,339 @@ interface Activity {
   initial: string;
 }
 
-export default function DashboardScreen() {
-  // Dummy data for user progress
-  const userProgress = {
-    current: 310,
-    target: 500,
-    currentMilestone: 'Silver (250 min)',
-    nextMilestone: 'Gold (500 min)'
-  };
-  
-  // Dummy data for team leaderboard
-  const teams: Team[] = [
-    {
-      id: 'fw1',
-      rank: 1,
-      name: "Fitness Warriors",
-      members: 15,
-      totalMinutes: 3450,
-      minutesPerMember: 230,
-      isUserTeam: false
-    },
-    {
-      id: 'mm2',
-      rank: 2,
-      name: "Move Masters",
-      members: 12,
-      totalMinutes: 2640,
-      minutesPerMember: 220,
-      isUserTeam: true
-    },
-    {
-      id: 'hh3',
-      rank: 3,
-      name: "Health Heroes",
-      members: 18,
-      totalMinutes: 3240,
-      minutesPerMember: 180,
-      isUserTeam: false
-    },
-    {
-      id: 'ww4',
-      rank: 4,
-      name: "Wellness Warriors",
-      members: 10,
-      totalMinutes: 1650,
-      minutesPerMember: 165,
-      isUserTeam: false
-    }
-  ];
-  
-  // Dummy data for recent activities
-  const activities: Activity[] = [
-    {
-      id: '1',
-      type: 'Running',
-      time: 'Today',
-      duration: 45,
-      source: 'Strava',
-      color: '#4CAF50', // Green
-      initial: 'R'
-    },
-    {
-      id: '2',
-      type: 'Yoga',
-      time: 'Yesterday',
-      duration: 30,
-      source: 'Manual',
-      color: '#FF9800', // Orange
-      initial: 'Y'
-    },
-    {
-      id: '3',
-      type: 'Weight Training',
-      time: 'Apr 10',
-      duration: 60,
-      source: 'Apple Health',
-      color: '#9C27B0', // Purple
-      initial: 'W'
-    }
-  ];
+// User progress interface
+interface UserProgress {
+  current: number;
+  target: number;
+  currentMilestone: string;
+  nextMilestone: string;
+}
 
+export default function DashboardScreen() {
   const { user } = useAuth();
   const { userProfile } = useUser();
-  
+
+  // State for real data
+  const [userProgress, setUserProgress] = useState<UserProgress>({
+    current: 0,
+    target: 500,
+    currentMilestone: 'Bronze (0 min)',
+    nextMilestone: 'Silver (250 min)'
+  });
+  const [teams, setTeams] = useState<Team[]>([]);
+  const [activities, setActivities] = useState<Activity[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [userTeamId, setUserTeamId] = useState<string | null>(null);
+
   useEffect(() => {
-    console.log('📱 Dashboard loaded', { 
+    console.log('📱 Dashboard loaded', {
       userId: user?.id,
       email: user?.email,
       hasProfile: !!userProfile
     });
+
+    if (user) {
+      fetchDashboardData();
+    }
   }, [user, userProfile]);
+
+  const fetchDashboardData = async () => {
+    if (!user) return;
+
+    try {
+      setLoading(true);
+
+      // Fetch data in parallel
+      await Promise.all([
+        fetchUserProgress(),
+        fetchTeamLeaderboard(),
+        fetchRecentActivities()
+      ]);
+    } catch (error) {
+      console.error('Error fetching dashboard data:', error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const fetchUserProgress = async () => {
+    if (!user) return;
+
+    try {
+      // Get the current active event
+      const { data: activeEvent, error: eventError } = await supabase
+        .from('events')
+        .select('id')
+        .eq('status', 'Active')
+        .single();
+
+      if (eventError || !activeEvent) {
+        console.log('No active event found');
+        return;
+      }
+
+      // Get user's total minutes for this event
+      const { data: activities, error: activitiesError } = await supabase
+        .from('activities')
+        .select('activity_minutes')
+        .eq('user_id', user.id)
+        .eq('event_id', activeEvent.id);
+
+      if (activitiesError) {
+        console.error('Error fetching user activities:', activitiesError);
+        return;
+      }
+
+      const totalMinutes = activities?.reduce((sum, activity) => sum + activity.activity_minutes, 0) || 0;
+
+      // Get milestones for this event
+      const { data: milestones, error: milestonesError } = await supabase
+        .from('milestones')
+        .select('milestone_minutes, milestone_name')
+        .eq('event_id', activeEvent.id)
+        .order('milestone_minutes', { ascending: true });
+
+      if (milestonesError) {
+        console.error('Error fetching milestones:', milestonesError);
+        return;
+      }
+
+      // Find current and next milestone
+      let currentMilestone = 'Bronze (0 min)';
+      let nextMilestone = 'Silver (250 min)';
+      let target = 500;
+
+      if (milestones && milestones.length > 0) {
+        // Find the highest milestone achieved
+        const achievedMilestones = milestones.filter(m => totalMinutes >= m.milestone_minutes);
+        const nextMilestones = milestones.filter(m => totalMinutes < m.milestone_minutes);
+
+        if (achievedMilestones.length > 0) {
+          const current = achievedMilestones[achievedMilestones.length - 1];
+          currentMilestone = `${current.milestone_name} (${current.milestone_minutes} min)`;
+        }
+
+        if (nextMilestones.length > 0) {
+          const next = nextMilestones[0];
+          nextMilestone = `${next.milestone_name} (${next.milestone_minutes} min)`;
+          target = next.milestone_minutes;
+        } else {
+          // User has achieved all milestones
+          const lastMilestone = milestones[milestones.length - 1];
+          currentMilestone = `${lastMilestone.milestone_name} (${lastMilestone.milestone_minutes} min)`;
+          nextMilestone = 'All milestones achieved!';
+          target = lastMilestone.milestone_minutes;
+        }
+      }
+
+      setUserProgress({
+        current: totalMinutes,
+        target,
+        currentMilestone,
+        nextMilestone
+      });
+    } catch (error) {
+      console.error('Error in fetchUserProgress:', error);
+    }
+  };
+
+  const fetchTeamLeaderboard = async () => {
+    if (!user) return;
+
+    try {
+      // Get the current active event
+      const { data: activeEvent, error: eventError } = await supabase
+        .from('events')
+        .select('id')
+        .eq('status', 'Active')
+        .single();
+
+      if (eventError || !activeEvent) {
+        console.log('No active event found for team leaderboard');
+        setTeams([]);
+        return;
+      }
+
+      // Get all teams for this event
+      const { data: eventTeams, error: teamsError } = await supabase
+        .from('teams')
+        .select('id, team_name')
+        .eq('event_id', activeEvent.id);
+
+      if (teamsError) {
+        console.error('Error fetching teams:', teamsError);
+        setTeams([]);
+        return;
+      }
+
+      if (!eventTeams || eventTeams.length === 0) {
+        setTeams([]);
+        return;
+      }
+
+      // Get user's team
+      const { data: userTeamMembership, error: membershipError } = await supabase
+        .from('team_members')
+        .select('team_id')
+        .eq('user_id', user.id)
+        .in('team_id', eventTeams.map(t => t.id))
+        .single();
+
+      const userTeamId = userTeamMembership?.team_id || null;
+      setUserTeamId(userTeamId);
+
+      // Calculate team statistics
+      const teamsWithStats = await Promise.all(eventTeams.map(async (team) => {
+        // Get team members count
+        const { data: membersData, error: membersError } = await supabase
+          .from('team_members')
+          .select('id', { count: 'exact' })
+          .eq('team_id', team.id);
+
+        const memberCount = membersError ? 0 : (membersData?.length || 0);
+
+        // Get team member user IDs
+        const { data: teamMemberIds, error: teamMembersError } = await supabase
+          .from('team_members')
+          .select('user_id')
+          .eq('team_id', team.id);
+
+        let totalMinutes = 0;
+        if (!teamMembersError && teamMemberIds && teamMemberIds.length > 0) {
+          const userIds = teamMemberIds.map(m => m.user_id);
+
+          // Get activities for these users
+          const { data: activities, error: activitiesError } = await supabase
+            .from('activities')
+            .select('activity_minutes')
+            .eq('event_id', activeEvent.id)
+            .in('user_id', userIds);
+
+          if (!activitiesError && activities) {
+            totalMinutes = activities.reduce((sum, activity) => sum + activity.activity_minutes, 0);
+          }
+        }
+
+        const minutesPerMember = memberCount > 0 ? Math.round(totalMinutes / memberCount) : 0;
+
+        return {
+          id: team.id,
+          rank: 0, // Will be set after sorting
+          name: team.team_name,
+          members: memberCount,
+          totalMinutes,
+          minutesPerMember,
+          isUserTeam: team.id === userTeamId
+        };
+      }));
+
+      // Sort by total minutes and assign ranks
+      const sortedTeams = teamsWithStats
+        .sort((a, b) => b.totalMinutes - a.totalMinutes)
+        .map((team, index) => ({
+          ...team,
+          rank: index + 1
+        }));
+
+      setTeams(sortedTeams);
+    } catch (error) {
+      console.error('Error in fetchTeamLeaderboard:', error);
+      setTeams([]);
+    }
+  };
+
+  const fetchRecentActivities = async () => {
+    if (!user) return;
+
+    try {
+      // Get the current active event
+      const { data: activeEvent, error: eventError } = await supabase
+        .from('events')
+        .select('id')
+        .eq('status', 'Active')
+        .single();
+
+      if (eventError || !activeEvent) {
+        console.log('No active event found for recent activities');
+        setActivities([]);
+        return;
+      }
+
+      // Get user's recent activities
+      const { data: userActivities, error: activitiesError } = await supabase
+        .from('activities')
+        .select('id, activity_type, activity_minutes, activity_date, activity_source')
+        .eq('user_id', user.id)
+        .eq('event_id', activeEvent.id)
+        .order('activity_date', { ascending: false })
+        .limit(5);
+
+      if (activitiesError) {
+        console.error('Error fetching recent activities:', activitiesError);
+        setActivities([]);
+        return;
+      }
+
+      if (!userActivities || userActivities.length === 0) {
+        setActivities([]);
+        return;
+      }
+
+      // Transform activities to match the interface
+      const transformedActivities: Activity[] = userActivities.map((activity, index) => {
+        const activityType = activity.activity_type;
+        const initial = activityType.charAt(0).toUpperCase();
+
+        // Generate color based on activity type
+        const colors = ['#4CAF50', '#FF9800', '#9C27B0', '#2196F3', '#F44336'];
+        const color = colors[index % colors.length];
+
+        // Format the date
+        const activityDate = new Date(activity.activity_date);
+        const today = new Date();
+        const yesterday = new Date(today);
+        yesterday.setDate(yesterday.getDate() - 1);
+
+        let timeDisplay = '';
+        if (activityDate.toDateString() === today.toDateString()) {
+          timeDisplay = 'Today';
+        } else if (activityDate.toDateString() === yesterday.toDateString()) {
+          timeDisplay = 'Yesterday';
+        } else {
+          timeDisplay = activityDate.toLocaleDateString('en-US', {
+            month: 'short',
+            day: 'numeric'
+          });
+        }
+
+        return {
+          id: activity.id,
+          type: activityType,
+          time: timeDisplay,
+          duration: activity.activity_minutes,
+          source: activity.activity_source === 'manual' ? 'Manual' : activity.activity_source,
+          color,
+          initial
+        };
+      });
+
+      setActivities(transformedActivities);
+    } catch (error) {
+      console.error('Error in fetchRecentActivities:', error);
+      setActivities([]);
+    }
+  };
+
+  if (loading) {
+    return (
+      <View style={styles.container}>
+        <View style={styles.loadingContainer}>
+          <ActivityIndicator size="large" color="#2196F3" />
+          <ThemedText style={styles.loadingText}>Loading dashboard...</ThemedText>
+        </View>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.container}>
@@ -150,11 +394,11 @@ export default function DashboardScreen() {
           <ThemedText style={styles.sectionTitle}>Your Progress</ThemedText>
           <View style={styles.progressContainer}>
             <View style={styles.progressBar}>
-              <View 
+              <View
                 style={[
-                  styles.progressFill, 
+                  styles.progressFill,
                   { width: `${(userProgress.current / userProgress.target) * 100}%` }
-                ]} 
+                ]}
               />
             </View>
             <ThemedText style={styles.progressText}>
@@ -173,15 +417,15 @@ export default function DashboardScreen() {
           <ThemedText type="subtitle">Your Activity</ThemedText>
           <Text style={styles.comingSoon}>Activity summary coming soon</Text>
         </ThemedView>
-        
+
         {/* Team Leaderboard Section */}
         <ThemedView style={styles.section}>
           <ThemedText style={styles.sectionTitle}>Team Leaderboard</ThemedText>
           {teams.map(team => (
-            <View 
-              key={team.id} 
+            <View
+              key={team.id}
               style={[
-                styles.teamItem, 
+                styles.teamItem,
                 team.isUserTeam && styles.userTeamItem
               ]}
             >
@@ -466,5 +710,15 @@ const styles = StyleSheet.create({
     fontStyle: 'italic',
     textAlign: 'center',
     marginTop: 8,
+  },
+  loadingContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#fff',
+  },
+  loadingText: {
+    marginTop: 10,
+    color: '#333',
   },
 });
